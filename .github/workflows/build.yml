@@ -1,0 +1,74 @@
+# rtainjapan-layouts の指定した版をビルドし、練習環境用のイメージを GHCR に push する。
+# 手動実行のみ。push したイメージは練習環境が起動時 (と practice-update) に pull する。
+name: build
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: rtainjapan-layouts のブランチ / タグ / コミット
+        required: true
+        default: master
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/checkout@v4
+        with:
+          repository: RTAinJapan/rtainjapan-layouts
+          ref: ${{ inputs.ref }}
+          path: layouts
+          persist-credentials: false
+
+      - name: Resolve names
+        id: meta
+        env:
+          LAYOUTS_REF: ${{ inputs.ref }}
+        run: |
+          echo "image=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+          echo "sha=$(git -C layouts rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "ref=$LAYOUTS_REF" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # NodeCG 本体のイメージは、レイアウトのリポジトリにある Dockerfile をそのまま使う
+      - name: Build NodeCG base image
+        run: docker build -t nodecg-base:local layouts/docker/nodecg
+
+      - name: Build practice image
+        env:
+          IMAGE: ${{ steps.meta.outputs.image }}
+          SHA: ${{ steps.meta.outputs.sha }}
+          REF: ${{ steps.meta.outputs.ref }}
+        run: |
+          docker build -f docker/Dockerfile \
+            --build-arg NODECG_BASE=nodecg-base:local \
+            --build-arg LAYOUTS_REF="$REF" \
+            --build-arg LAYOUTS_SHA="$SHA" \
+            --label org.opencontainers.image.source="https://github.com/$GITHUB_REPOSITORY" \
+            -t "$IMAGE:latest" -t "$IMAGE:$SHA" .
+
+      - name: Push
+        env:
+          IMAGE: ${{ steps.meta.outputs.image }}
+          SHA: ${{ steps.meta.outputs.sha }}
+          REF: ${{ steps.meta.outputs.ref }}
+        run: |
+          docker push --all-tags "$IMAGE"
+          {
+            echo "### pushed"
+            echo ""
+            echo "- layouts: \`$REF\` (\`$SHA\`)"
+            echo "- image: \`$IMAGE:latest\`, \`$IMAGE:$SHA\`"
+          } >> "$GITHUB_STEP_SUMMARY"

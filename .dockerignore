@@ -1,0 +1,6 @@
+.git
+layouts/.git
+layouts/node_modules
+layouts/cfg
+layouts/db
+layouts/assets

@@ -1,0 +1,47 @@
+# 練習環境の compose。インスタンスの /opt/practice に取り出して使う。
+# イメージは /opt/practice/.env の PRACTICE_IMAGE (practice-update が書く)。
+name: practice
+
+x-stub: &stub
+  image: $PRACTICE_IMAGE
+  restart: unless-stopped
+  init: true
+  # docker attach で標準入力からコマンドを打てるようにする。
+  # 抜けるときは Ctrl-P Ctrl-Q (Ctrl-D や Ctrl-C だと止まり、自動で起動し直す)
+  stdin_open: true
+  tty: true
+
+services:
+  nodecg:
+    image: $PRACTICE_IMAGE
+    restart: unless-stopped
+    init: true
+    ports:
+      - "9090:9090"
+    volumes:
+      - db:/opt/nodecg/db
+      - assets:/opt/nodecg/assets
+      - ./cfg:/opt/nodecg/cfg:ro
+
+  # 疑似 OBS。cfg の obs.address を ws://fake-obs:4455 にしてある
+  fake-obs:
+    <<: *stub
+    command: ["node", "/opt/stubs/fake-obs.mjs"]
+
+  # 疑似 WING。ダッシュボード「WING 連携」の接続先に fake-wing と入れる
+  fake-wing:
+    <<: *stub
+    command:
+      ["node", "/opt/stubs/fake-wing.mjs", "--scenario", "/opt/practice/fake-wing.txt"]
+
+  # 疑似の寄付 WebSocket。使うときだけ:
+  #   docker compose --profile fake-tracker up -d
+  # かつ cfg の tracker.websocket を ws://fake-tracker:8080 にする
+  fake-tracker:
+    <<: *stub
+    profiles: ["fake-tracker"]
+    command: ["node", "/opt/stubs/fake-tracker-socket.mjs"]
+
+volumes:
+  db:
+  assets:
