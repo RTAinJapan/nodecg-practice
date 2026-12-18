@@ -62,7 +62,7 @@ aws ssm put-parameter --name /nodecg-practice/cloudflare-api-token \
 aws cloudformation deploy --stack-name nodecg-practice \
   --template-file cloudformation/practice.yml --capabilities CAPABILITY_IAM \
   --parameter-overrides \
-    HostName=practice.example.com \
+    HostName=<練習環境のホスト名> \
     CloudflareZoneId=<Zone ID> \
     TrackerDomain=<tracker のドメイン> \
     TrackerEvent=<イベントの pk>
