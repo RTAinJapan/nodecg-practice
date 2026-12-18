@@ -1,6 +1,6 @@
 AWSTemplateFormatVersion: "2010-09-09"
 Description: >-
-  rtainjapan-layouts 操作練習用の NodeCG サーバー (疑似 OBS / 疑似 WING 付き)。
+  rtainjapan-layouts 操作練習用の NodeCG サーバー (疑似 OBS / 疑似 WING / 疑似 tracker 付き)。
   起動のたびに Cloudflare の A レコードを自分の IP に向け、GHCR のイメージを pull して起動する。
 
 # 注意: UserData は Fn::Sub で展開する。シェルスクリプトの中では ${...} を使わず $VAR だけを使うこと
@@ -25,20 +25,30 @@ Parameters:
     Type: String
     Default: latest
     Description: 最初に使うタグ。あとから practice-update <tag> で変えられる
+  TrackerMode:
+    Type: String
+    Default: fake
+    AllowedValues: [fake, real]
+    Description: >-
+      fake: 疑似 tracker を使う (寄付が自動で流れる。TrackerDomain があればそこからラン・走者・入札を写し取る)。
+      real: 本物の tracker を直接読む
   TrackerDomain:
     Type: String
-    Description: tracker のドメイン (cfg の tracker.domain)
+    Default: ""
+    Description: 本物の tracker のドメイン。real では必須、fake では写し取り元 (空なら架空のデータ)
   TrackerEvent:
     Type: Number
-    Description: tracker のイベント pk (cfg の tracker.event)
+    Default: 1
+    Description: tracker のイベント pk (cfg の tracker.event。fake で写し取るときもこのイベント)
   TrackerSecure:
     Type: String
     Default: "true"
     AllowedValues: ["true", "false"]
+    Description: 本物の tracker に https / wss で繋ぐか
   TrackerWebSocket:
     Type: String
     Default: ""
-    Description: 寄付通知の WebSocket のパス。空なら繋がない。疑似を使うなら ws://fake-tracker:8080
+    Description: real のときの寄付通知の WebSocket のパス。空なら繋がない
   InstanceType:
     Type: String
     Default: t3a.small
@@ -67,6 +77,16 @@ Parameters:
 
 Conditions:
   HasSubnet: !Not [!Equals [!Ref SubnetId, ""]]
+  UseFakeTracker: !Equals [!Ref TrackerMode, fake]
+  HasTrackerDomain: !Not [!Equals [!Ref TrackerDomain, ""]]
+  TrackerIsSecure: !Equals [!Ref TrackerSecure, "true"]
+
+Rules:
+  RealTrackerNeedsDomain:
+    RuleCondition: !Equals [!Ref TrackerMode, real]
+    Assertions:
+      - Assert: !Not [!Equals [!Ref TrackerDomain, ""]]
+        AssertDescription: TrackerMode=real のときは TrackerDomain が必要
 
 Resources:
   SecurityGroup:
@@ -127,131 +147,145 @@ Resources:
         - Key: Name
           Value: !Sub nodecg-practice (${HostName})
       UserData:
-        Fn::Base64: !Sub |
-          #cloud-config
-          package_update: true
-          packages:
-            - docker.io
-            - docker-compose-v2
-            - jq
-            - curl
-          snap:
-            commands:
-              - snap install aws-cli --classic
+        Fn::Base64: !Sub
+          - |
+            #cloud-config
+            package_update: true
+            packages:
+              - docker.io
+              - docker-compose-v2
+              - jq
+              - curl
+            snap:
+              commands:
+                - snap install aws-cli --classic
 
-          write_files:
-            # ---- 設定 (スタックのパラメーターから) ----
-            - path: /etc/practice.env
-              permissions: "0644"
-              content: |
-                IMAGE_REPOSITORY=${ImageRepository}
-                IMAGE_TAG=${ImageTag}
-                HOST_NAME=${HostName}
-                CF_ZONE_ID=${CloudflareZoneId}
-                CF_TOKEN_PARAM=${CloudflareTokenParameter}
-                AWS_REGION=${AWS::Region}
-                AUTO_STOP_MINUTES=${AutoStopMinutes}
+            write_files:
+              # ---- 設定 (スタックのパラメーターから) ----
+              - path: /etc/practice.env
+                permissions: "0644"
+                content: |
+                  IMAGE_REPOSITORY=${ImageRepository}
+                  IMAGE_TAG=${ImageTag}
+                  HOST_NAME=${HostName}
+                  CF_ZONE_ID=${CloudflareZoneId}
+                  CF_TOKEN_PARAM=${CloudflareTokenParameter}
+                  AWS_REGION=${AWS::Region}
+                  AUTO_STOP_MINUTES=${AutoStopMinutes}
+                  FAKE_TRACKER_FROM=${FakeTrackerFrom}
+                  FAKE_TRACKER_EVENT=${TrackerEvent}
 
-            # ---- NodeCG の cfg (最初の起動で 1 回だけ書く。あとはインスタンス上で直接直してよい) ----
-            - path: /opt/practice/cfg/nodecg.json
-              content: |
-                {
-                  "host": "0.0.0.0",
-                  "port": 9090,
-                  "baseURL": "${HostName}:9090"
-                }
-            - path: /opt/practice/cfg/rtainjapan-layouts.json
-              content: |
-                {
-                  "obs": {
-                    "address": "ws://fake-obs:4455",
-                    "password": "practice"
-                  },
-                  "tracker": {
-                    "domain": "${TrackerDomain}",
-                    "event": ${TrackerEvent},
-                    "secure": ${TrackerSecure},
-                    "websocket": "${TrackerWebSocket}"
-                  },
-                  "endCredit": {
-                    "staff": ["スタッフ A", "スタッフ B"],
-                    "partners": ["パートナー A"],
-                    "volunteers": ["ボランティア A", "ボランティア B", "ボランティア C"]
+              # ---- NodeCG の cfg (最初の起動で 1 回だけ書く。あとはインスタンス上で直接直してよい) ----
+              - path: /opt/practice/cfg/nodecg.json
+                content: |
+                  {
+                    "host": "0.0.0.0",
+                    "port": 9090,
+                    "baseURL": "${HostName}:9090"
                   }
-                }
+              - path: /opt/practice/cfg/rtainjapan-layouts.json
+                content: |
+                  {
+                    "obs": {
+                      "address": "ws://fake-obs:4455",
+                      "password": "practice"
+                    },
+                    "tracker": {
+                      "domain": "${CfgTrackerDomain}",
+                      "event": ${TrackerEvent},
+                      "secure": ${CfgTrackerSecure},
+                      "websocket": "${CfgTrackerWebSocket}"
+                    },
+                    "endCredit": {
+                      "staff": ["スタッフ A", "スタッフ B"],
+                      "partners": ["パートナー A"],
+                      "volunteers": ["ボランティア A", "ボランティア B", "ボランティア C"]
+                    }
+                  }
 
-            # ---- Cloudflare の A レコードを自分のパブリック IP に向ける ----
-            - path: /usr/local/bin/practice-dns
-              permissions: "0755"
-              content: |
-                #!/bin/bash
-                set -euo pipefail
-                . /etc/practice.env
-                IMDS=http://169.254.169.254/latest
-                T=$(curl -sf -X PUT "$IMDS/api/token" -H "X-aws-ec2-metadata-token-ttl-seconds: 300")
-                IP=$(curl -sf -H "X-aws-ec2-metadata-token: $T" "$IMDS/meta-data/public-ipv4")
-                CF=$(/snap/bin/aws ssm get-parameter --region "$AWS_REGION" --name "$CF_TOKEN_PARAM" \
-                  --with-decryption --query Parameter.Value --output text)
-                API="https://api.cloudflare.com/client/v4/zones/$CF_ZONE_ID/dns_records"
-                AUTH="Authorization: Bearer $CF"
-                ID=$(curl -sf -H "$AUTH" "$API?type=A&name=$HOST_NAME" | jq -r '.result[0].id // empty')
-                BODY=$(jq -nc --arg n "$HOST_NAME" --arg ip "$IP" \
-                  '{type: "A", name: $n, content: $ip, ttl: 60, proxied: false, comment: "nodecg-practice (auto)"}')
-                if [ -n "$ID" ]; then
-                  curl -sf -X PUT -H "$AUTH" -H "Content-Type: application/json" "$API/$ID" --data "$BODY" > /dev/null
-                else
-                  curl -sf -X POST -H "$AUTH" -H "Content-Type: application/json" "$API" --data "$BODY" > /dev/null
-                fi
-                echo "practice-dns: $HOST_NAME -> $IP"
+              # ---- Cloudflare の A レコードを自分のパブリック IP に向ける ----
+              - path: /usr/local/bin/practice-dns
+                permissions: "0755"
+                content: |
+                  #!/bin/bash
+                  set -euo pipefail
+                  . /etc/practice.env
+                  IMDS=http://169.254.169.254/latest
+                  T=$(curl -sf -X PUT "$IMDS/api/token" -H "X-aws-ec2-metadata-token-ttl-seconds: 300")
+                  IP=$(curl -sf -H "X-aws-ec2-metadata-token: $T" "$IMDS/meta-data/public-ipv4")
+                  CF=$(/snap/bin/aws ssm get-parameter --region "$AWS_REGION" --name "$CF_TOKEN_PARAM" \
+                    --with-decryption --query Parameter.Value --output text)
+                  API="https://api.cloudflare.com/client/v4/zones/$CF_ZONE_ID/dns_records"
+                  AUTH="Authorization: Bearer $CF"
+                  ID=$(curl -sf -H "$AUTH" "$API?type=A&name=$HOST_NAME" | jq -r '.result[0].id // empty')
+                  BODY=$(jq -nc --arg n "$HOST_NAME" --arg ip "$IP" \
+                    '{type: "A", name: $n, content: $ip, ttl: 60, proxied: false, comment: "nodecg-practice (auto)"}')
+                  if [ -n "$ID" ]; then
+                    curl -sf -X PUT -H "$AUTH" -H "Content-Type: application/json" "$API/$ID" --data "$BODY" > /dev/null
+                  else
+                    curl -sf -X POST -H "$AUTH" -H "Content-Type: application/json" "$API" --data "$BODY" > /dev/null
+                  fi
+                  echo "practice-dns: $HOST_NAME -> $IP"
 
-            # ---- イメージを pull して起動し直す。引数でタグを変えられる (例: practice-update <sha>) ----
-            - path: /usr/local/bin/practice-update
-              permissions: "0755"
-              content: |
-                #!/bin/bash
-                set -euo pipefail
-                . /etc/practice.env
-                cd /opt/practice
-                TAG=$IMAGE_TAG
-                if [ -f tag ]; then TAG=$(cat tag); fi
-                if [ $# -ge 1 ]; then TAG=$1; echo "$TAG" > tag; fi
-                IMAGE="$IMAGE_REPOSITORY:$TAG"
-                echo "PRACTICE_IMAGE=$IMAGE" > .env
-                docker pull "$IMAGE"
-                # compose.yml とスタブの設定はイメージに入っているものを使う
-                docker run --rm --entrypoint cat "$IMAGE" /opt/practice/compose.yml > compose.yml.new
-                mv compose.yml.new compose.yml
-                docker compose up -d --remove-orphans
-                docker image prune -f > /dev/null
-                echo "practice-update: $IMAGE ($(docker run --rm --entrypoint cat "$IMAGE" /opt/practice/VERSION))"
+              # ---- イメージを pull して起動し直す。引数でタグを変えられる (例: practice-update <sha>) ----
+              - path: /usr/local/bin/practice-update
+                permissions: "0755"
+                content: |
+                  #!/bin/bash
+                  set -euo pipefail
+                  . /etc/practice.env
+                  cd /opt/practice
+                  TAG=$IMAGE_TAG
+                  if [ -f tag ]; then TAG=$(cat tag); fi
+                  if [ $# -ge 1 ]; then TAG=$1; echo "$TAG" > tag; fi
+                  IMAGE="$IMAGE_REPOSITORY:$TAG"
+                  {
+                    echo "PRACTICE_IMAGE=$IMAGE"
+                    echo "FAKE_TRACKER_FROM=$FAKE_TRACKER_FROM"
+                    echo "FAKE_TRACKER_EVENT=$FAKE_TRACKER_EVENT"
+                  } > .env
+                  docker pull "$IMAGE"
+                  # compose.yml とスタブの設定はイメージに入っているものを使う
+                  docker run --rm --entrypoint cat "$IMAGE" /opt/practice/compose.yml > compose.yml.new
+                  mv compose.yml.new compose.yml
+                  docker compose up -d --remove-orphans
+                  docker image prune -f > /dev/null
+                  echo "practice-update: $IMAGE ($(docker run --rm --entrypoint cat "$IMAGE" /opt/practice/VERSION))"
 
-            # ---- 練習で変えた状態を消す。all を付けるとアップロードした素材も消す ----
-            - path: /usr/local/bin/practice-reset
-              permissions: "0755"
-              content: |
-                #!/bin/bash
-                set -euo pipefail
-                cd /opt/practice
-                docker compose down
-                docker volume rm practice_db
-                if [ "$#" -ge 1 ] && [ "$1" = all ]; then docker volume rm practice_assets; fi
-                docker compose up -d
-                echo "practice-reset: done"
+              # ---- 練習で変えた状態を消す。all を付けるとアップロードした素材も消す ----
+              - path: /usr/local/bin/practice-reset
+                permissions: "0755"
+                content: |
+                  #!/bin/bash
+                  set -euo pipefail
+                  cd /opt/practice
+                  docker compose down
+                  docker volume rm practice_db
+                  if [ "$#" -ge 1 ] && [ "$1" = all ]; then docker volume rm practice_assets; fi
+                  docker compose up -d
+                  echo "practice-reset: done"
 
-            # ---- 起動のたび: 自動停止の予約、DNS の更新、イメージの更新 ----
-            - path: /var/lib/cloud/scripts/per-boot/practice.sh
-              permissions: "0755"
-              content: |
-                #!/bin/bash
-                . /etc/practice.env
-                if [ "$AUTO_STOP_MINUTES" -gt 0 ]; then
-                  shutdown -h "+$AUTO_STOP_MINUTES" "nodecg-practice: auto stop"
-                fi
-                /usr/local/bin/practice-dns || echo "practice-dns failed"
-                for _ in 1 2 3; do
-                  /usr/local/bin/practice-update && break
-                  sleep 10
-                done
+              # ---- 起動のたび: 自動停止の予約、DNS の更新、イメージの更新 ----
+              - path: /var/lib/cloud/scripts/per-boot/practice.sh
+                permissions: "0755"
+                content: |
+                  #!/bin/bash
+                  . /etc/practice.env
+                  if [ "$AUTO_STOP_MINUTES" -gt 0 ]; then
+                    shutdown -h "+$AUTO_STOP_MINUTES" "nodecg-practice: auto stop"
+                  fi
+                  /usr/local/bin/practice-dns || echo "practice-dns failed"
+                  for _ in 1 2 3; do
+                    /usr/local/bin/practice-update && break
+                    sleep 10
+                  done
+          - CfgTrackerDomain: !If [UseFakeTracker, "fake-tracker:8080", !Ref TrackerDomain]
+            CfgTrackerSecure: !If [UseFakeTracker, "false", !Ref TrackerSecure]
+            CfgTrackerWebSocket: !If [UseFakeTracker, /ws, !Ref TrackerWebSocket]
+            FakeTrackerFrom: !If
+              - HasTrackerDomain
+              - !If [TrackerIsSecure, !Sub "https://${TrackerDomain}", !Sub "http://${TrackerDomain}"]
+              - ""
 
 Outputs:
   Url:

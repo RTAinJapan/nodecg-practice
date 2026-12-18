@@ -3,7 +3,7 @@
 [rtainjapan-layouts](https://github.com/RTAinJapan/rtainjapan-layouts) を、本番の機材なしで触れる NodeCG サーバーを AWS に立てる。
 
 - OBS と WING は、レイアウトのリポジトリにある疑似サーバー (`src/extension/debug/fake-obs.ts` / `fake-wing.ts`) を使う。レイアウトと同じ版がイメージに入る
-- tracker は本物を読む (読み取りのみ)
+- tracker は既定では疑似サーバー (`stubs/fake-tracker.ts`) を使う。開催前でも寄付が自動で流れる。本物の tracker からラン・走者・入札だけを写し取ることもできる。本物を直接読むこともできる (読み取りのみ)
 - スプレッドシート (解説者)、Twitch、Spotify は使わない
 - 練習中に変えた状態は、インスタンスの中の NodeCG の db にしか残らない
 
@@ -18,7 +18,7 @@ EC2 (デフォルト VPC、t3a.small、Ubuntu 24.04)
     1. Cloudflare の A レコード (DNS のみ、TTL 60) を自分のパブリック IP に向ける
     2. イメージを pull して docker compose で起動する
     3. 6 時間後の自動停止を予約する
-  コンテナ: nodecg (:9090 を公開) / fake-obs / fake-wing / (fake-tracker)
+  コンテナ: nodecg (:9090 を公開) / fake-obs / fake-wing / fake-tracker
 ```
 
 ## ファイル
@@ -29,6 +29,7 @@ EC2 (デフォルト VPC、t3a.small、Ubuntu 24.04)
 | `docker/Dockerfile` | 練習用イメージ。NodeCG 本体はレイアウトのリポジトリの `docker/nodecg/Dockerfile` で作る |
 | `practice/compose.yml` | インスタンスで動かす compose。イメージに入れて配り、インスタンスが取り出して使う |
 | `practice/fake-wing.txt` | 疑似 WING の起動時シナリオ (チャンネル名、マイクの発話、フェーダー) |
+| `stubs/fake-tracker.ts` | 疑似 tracker (REST と寄付通知の WebSocket)。依存パッケージなし |
 | `cloudformation/practice.yml` | EC2、SG、IAM ロール。UserData に cfg と運用スクリプトが入っている |
 
 ## 最初の準備 (1 回だけ)
@@ -63,9 +64,7 @@ aws cloudformation deploy --stack-name nodecg-practice \
   --template-file cloudformation/practice.yml --capabilities CAPABILITY_IAM \
   --parameter-overrides \
     HostName=<練習環境のホスト名> \
-    CloudflareZoneId=<Zone ID> \
-    TrackerDomain=<tracker のドメイン> \
-    TrackerEvent=<イベントの pk>
+    CloudflareZoneId=<Zone ID>
 
 # URL などはスタックの出力に出る
 aws cloudformation describe-stacks --stack-name nodecg-practice --query 'Stacks[0].Outputs'
@@ -80,7 +79,21 @@ aws cloudformation delete-stack --stack-name nodecg-practice
 
 起動から `AutoStopMinutes` 分 (既定 360) たつと自動で停止する。延ばしたいときはインスタンスで `sudo shutdown -c` を実行すると予約を取り消せる。
 
+tracker の設定は次の「tracker」を参照。
+
 スタックのパラメーター (tracker の設定など) は、最初の起動で `/etc/practice.env` と `/opt/practice/cfg/` に書き込まれる。あとから変えたいときは、スタックを作り直すか、インスタンス上のファイルを直接直して `sudo practice-update` を実行する。
+
+## tracker
+
+スタックのパラメーター `TrackerMode` で選ぶ。
+
+| 使い方 | パラメーター | 中身 |
+|---|---|---|
+| 架空のデータ (既定) | なし | ラン 8 本、入札 2 つ、チャレンジ 2 つの架空のイベント。寄付が 10〜40 秒ごとに自動で流れる |
+| 本物のイベントを写し取る | `TrackerDomain=<tracker のドメイン>`、`TrackerEvent=<イベントの pk>` | 疑似 tracker の起動時に、本物からラン・走者・入札を 1 回だけ読む。金額は 0 から始まり、寄付は自動で流れる。開催前の練習向け |
+| 本物を直接読む | `TrackerMode=real`、`TrackerDomain`、`TrackerEvent`、必要なら `TrackerWebSocket` (寄付通知のパス) | 開催中の練習向け。寄付は本物の流れだけ |
+
+写し取りのときは、疑似 tracker が起動するたびに読み直す。読めなかったときは架空のデータで動く。どちらの使い方でも、本物の tracker に書き込むことはない。
 
 ## 練習のしかた
 
@@ -93,15 +106,21 @@ aws cloudformation delete-stack --stack-name nodecg-practice
   aws ssm start-session --target <InstanceId>   # または EC2 コンソール → 接続 → Session Manager
   sudo docker attach practice-fake-wing-1        # help でコマンド一覧 (talk / mute / fdr / status ...)
   sudo docker attach practice-fake-obs-1         # help でコマンド一覧 (シーンやトランジションの変更)
+  sudo docker attach practice-fake-tracker-1     # help でコマンド一覧 (下記)
   ```
 
-- **疑似の寄付通知**: `/opt/practice/cfg/rtainjapan-layouts.json` の `tracker.websocket` を `ws://fake-tracker:8080` にして、次を実行する
+- **疑似 tracker のコマンド**
 
-  ```sh
-  cd /opt/practice && sudo docker compose --profile fake-tracker up -d && sudo docker compose restart nodecg
-  ```
+  | コマンド | 内容 |
+  |---|---|
+  | `donate <金額> [コメント]` / `anon <金額> [コメント]` | 寄付する / 匿名で寄付する |
+  | `bids` / `bid <pk> <金額> [コメント]` | 入札の一覧 / 入札の選択肢やチャレンジに寄付する |
+  | `open <pk\|all>` / `close <pk\|all>` | 入札を受付中 / 締切にする |
+  | `auto <on\|off>` / `interval <最小-最大>` | 自動の寄付を止める・再開する / 間隔 (秒) を変える |
+  | `total <金額>` | 総額を書き換える |
+  | `status` / `reset` | 状態を表示する / 起動したときの状態に戻す |
 
-  ただし、寄付の総額は 10 秒ごとに本物の tracker の値で上書きされる
+  疑似 tracker の状態はコンテナの中にしかないので、`practice-reset` では戻らない。戻すときは `reset` コマンドか `sudo docker restart practice-fake-tracker-1` を使う
 
 ## レイアウトの更新を反映する
 
@@ -139,6 +158,21 @@ sudo practice-reset all   # アップロードした素材 (スポンサーロ�
 ## 練習環境での制限
 
 - 解説者の名前は表示されない。スプレッドシートを読まないため。NodeCG のログに 10 秒ごとにエラーが出るが、他の機能は普通に動く
-- スケジュールと入札は、10 秒ごとに tracker の内容で上書きされる (本番と同じ動き)。ランや入札が残っている過去のイベントを指定するとよい
+- スケジュールと入札は、10 秒ごとに tracker の内容で上書きされる (本番と同じ動き)
 - Twitch の連携とチェックリストは設定していない。チェックリストを使う場合は、cfg に `checklist` を足す
 - 認証はない。URL を知っている人なら誰でも触れる。また、cfg の中身はページのソースから読める (秘密の値は入れていない)
+
+## 開発で疑似 tracker を使う
+
+`stubs/fake-tracker.ts` は依存パッケージがないので、このファイルだけで動く (Node.js 23.6 以降)。
+
+```sh
+node stubs/fake-tracker.ts --port 8080            # --help でオプション一覧
+node stubs/fake-tracker.ts --from https://<tracker のドメイン> --event <pk>
+```
+
+rtainjapan-layouts の `cfg/rtainjapan-layouts.json` は次のようにする。
+
+```json
+"tracker": {"domain": "localhost:8080", "secure": false, "event": 1, "websocket": "/ws"}
+```

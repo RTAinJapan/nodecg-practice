@@ -34,13 +34,15 @@ services:
     command:
       ["node", "/opt/stubs/fake-wing.mjs", "--scenario", "/opt/practice/fake-wing.txt"]
 
-  # 疑似の寄付 WebSocket。使うときだけ:
-  #   docker compose --profile fake-tracker up -d
-  # かつ cfg の tracker.websocket を ws://fake-tracker:8080 にする
+  # 疑似 tracker (REST と寄付通知の WebSocket)。TrackerMode=fake のとき cfg が
+  # fake-tracker:8080 を向く。FAKE_TRACKER_FROM があれば、本物の tracker から
+  # ラン・走者・入札を起動時に写し取る (.env は practice-update が書く)
   fake-tracker:
     <<: *stub
-    profiles: ["fake-tracker"]
-    command: ["node", "/opt/stubs/fake-tracker-socket.mjs"]
+    command: ["node", "/opt/stubs/fake-tracker.ts"]
+    environment:
+      FAKE_TRACKER_FROM: $FAKE_TRACKER_FROM
+      FAKE_TRACKER_EVENT: $FAKE_TRACKER_EVENT
 
 volumes:
   db:
