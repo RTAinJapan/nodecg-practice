@@ -39,7 +39,7 @@ services:
   # ラン・走者・入札を起動時に写し取る (.env は practice-update が書く)
   fake-tracker:
     <<: *stub
-    command: ["node", "/opt/stubs/fake-tracker.ts"]
+    command: ["node", "/opt/stubs/fake-tracker.mjs"]
     environment:
       FAKE_TRACKER_FROM: $FAKE_TRACKER_FROM
       FAKE_TRACKER_EVENT: $FAKE_TRACKER_EVENT

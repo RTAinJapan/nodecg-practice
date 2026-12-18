@@ -2,8 +2,8 @@
 
 [rtainjapan-layouts](https://github.com/RTAinJapan/rtainjapan-layouts) を、本番の機材なしで触れる NodeCG サーバーを AWS に立てる。
 
-- OBS と WING は、レイアウトのリポジトリにある疑似サーバー (`src/extension/debug/fake-obs.ts` / `fake-wing.ts`) を使う。レイアウトと同じ版がイメージに入る
-- tracker は既定では疑似サーバー (`stubs/fake-tracker.ts`) を使う。開催前でも寄付が自動で流れる。本物の tracker からラン・走者・入札だけを写し取ることもできる。本物を直接読むこともできる (読み取りのみ)
+- OBS・WING・tracker は、レイアウトのリポジトリにある疑似サーバー (`src/extension/debug/fake-obs.ts` / `fake-wing.ts` / `fake-tracker.ts`) を使う。レイアウトと同じ版がイメージに入る
+- tracker は既定では疑似サーバー (`src/extension/debug/fake-tracker.ts`) を使う。開催前でも寄付が自動で流れる。本物の tracker からラン・走者・入札だけを写し取ることもできる。本物を直接読むこともできる (読み取りのみ)
 - スプレッドシート (解説者)、Twitch、Spotify は使わない
 - 練習中に変えた状態は、インスタンスの中の NodeCG の db にしか残らない
 
@@ -29,7 +29,6 @@ EC2 (デフォルト VPC、t3a.small、Ubuntu 24.04)
 | `docker/Dockerfile` | 練習用イメージ。NodeCG 本体はレイアウトのリポジトリの `docker/nodecg/Dockerfile` で作る |
 | `practice/compose.yml` | インスタンスで動かす compose。イメージに入れて配り、インスタンスが取り出して使う |
 | `practice/fake-wing.txt` | 疑似 WING の起動時シナリオ (チャンネル名、マイクの発話、フェーダー) |
-| `stubs/fake-tracker.ts` | 疑似 tracker (REST と寄付通知の WebSocket)。依存パッケージなし |
 | `cloudformation/practice.yml` | EC2、SG、IAM ロール。UserData に cfg と運用スクリプトが入っている |
 
 ## 最初の準備 (1 回だけ)
@@ -124,7 +123,7 @@ tracker の設定は次の「tracker」を参照。
 
 ## レイアウトの更新を反映する
 
-1. Actions の **build** を実行する (`ref` にブランチ、タグ、コミットのどれかを指定)
+1. Actions の **build** を実行する (`ref` にブランチ、タグ、コミットのどれかを指定)。疑似 tracker が入ったのは rtainjapan-layouts #876 からなので、それより前の版はビルドできない
 2. インスタンスで `sudo practice-update` を実行する。止まっているインスタンスなら、起動するだけで latest に入れ替わる
 
 ```sh
@@ -164,15 +163,4 @@ sudo practice-reset all   # アップロードした素材 (スポンサーロ�
 
 ## 開発で疑似 tracker を使う
 
-`stubs/fake-tracker.ts` は依存パッケージがないので、このファイルだけで動く (Node.js 23.6 以降)。
-
-```sh
-node stubs/fake-tracker.ts --port 8080            # --help でオプション一覧
-node stubs/fake-tracker.ts --from https://<tracker のドメイン> --event <pk>
-```
-
-rtainjapan-layouts の `cfg/rtainjapan-layouts.json` は次のようにする。
-
-```json
-"tracker": {"domain": "localhost:8080", "secure": false, "event": 1, "websocket": "/ws"}
-```
+疑似 tracker は rtainjapan-layouts の `src/extension/debug/fake-tracker.ts`。開発で使うときの手順は、rtainjapan-layouts の `docs/tracker.md` を参照。

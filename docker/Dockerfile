@@ -1,8 +1,8 @@
 # 練習環境用のイメージ。
 #   - NodeCG 本体: layouts/docker/nodecg/Dockerfile でビルドしたもの (NODECG_BASE)
 #   - バンドル: layouts をビルドした結果と本番用の依存だけ
-#   - スタブ: layouts/src/extension/debug/fake-{obs,wing}.ts を依存込みの JS 1 本ずつにまとめたもの、
-#     このリポジトリの stubs/ (依存なしの TypeScript。Node.js 26 でそのまま動く)
+#   - スタブ: layouts/src/extension/debug/fake-{obs,wing,tracker}.ts を依存込みの JS 1 本ずつに
+#     まとめたもの (fake-tracker.ts があるのは rtainjapan-layouts #876 以降)
 #   - practice/: compose.yml など (インスタンスはここから compose.yml を取り出して使う)
 #
 # ビルドコンテキストは練習用リポジトリのルートで、layouts/ に rtainjapan-layouts を
@@ -23,6 +23,7 @@ RUN npm run schema-types && npm run build
 RUN npx esbuild \
 		src/extension/debug/fake-obs.ts \
 		src/extension/debug/fake-wing.ts \
+		src/extension/debug/fake-tracker.ts \
 		--bundle --platform=node --format=esm --target=node26 \
 		--banner:js="import {createRequire as __cr} from 'node:module'; const require = __cr(import.meta.url);" \
 		--outdir=/out/stubs --out-extension:.js=.mjs
@@ -46,7 +47,6 @@ LABEL org.opencontainers.image.revision="${LAYOUTS_SHA}" \
 
 COPY --from=build /out/bundle /opt/nodecg/bundles/rtainjapan-layouts
 COPY --from=build /out/stubs /opt/stubs
-COPY stubs/ /opt/stubs/
 COPY practice/ /opt/practice/
 RUN printf '%s %s\n' "${LAYOUTS_REF}" "${LAYOUTS_SHA}" > /opt/practice/VERSION
 
