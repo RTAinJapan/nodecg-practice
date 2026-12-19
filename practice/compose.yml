@@ -1,5 +1,5 @@
 # 練習環境の compose。インスタンスの /opt/practice に取り出して使う。
-# イメージは /opt/practice/.env の PRACTICE_IMAGE (practice-update が書く)。
+# イメージとホスト名は /opt/practice/.env の PRACTICE_IMAGE / HOST_NAME (practice-update が書く)。
 name: practice
 
 x-stub: &stub
@@ -12,12 +12,23 @@ x-stub: &stub
   tty: true
 
 services:
+  # HTTPS の入口。Let's Encrypt の証明書を自動で取って更新し、nodecg:9090 に渡す。
+  # .app などの HSTS プリロードされたドメインでは、ブラウザが HTTP で開かないため
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    command: ["caddy", "reverse-proxy", "--from", "$HOST_NAME", "--to", "nodecg:9090"]
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - caddy_data:/data # 証明書。消さない限り、起動し直しても取り直さない
+      - caddy_config:/config
+
   nodecg:
     image: $PRACTICE_IMAGE
     restart: unless-stopped
     init: true
-    ports:
-      - "9090:9090"
     volumes:
       - db:/opt/nodecg/db
       - assets:/opt/nodecg/assets
@@ -47,3 +58,5 @@ services:
 volumes:
   db:
   assets:
+  caddy_data:
+  caddy_config:
