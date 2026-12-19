@@ -290,6 +290,32 @@ Resources:
                   docker image prune -f > /dev/null
                   echo "practice-update: $IMAGE ($(docker run --rm --entrypoint cat "$IMAGE" /opt/practice/VERSION))"
 
+              # ---- 練習用の幕間動画のサンプル (イメージの /opt/practice/samples/) を素材に置く ----
+              #      同じ名前のファイルがあれば置かない。消されたサンプルは次の起動とリセットで戻る
+              - path: /usr/local/bin/practice-samples
+                permissions: "0755"
+                content: |
+                  #!/bin/bash
+                  set -euo pipefail
+                  cd /opt/practice
+                  for _ in $(seq 1 15); do
+                    if docker compose exec -T nodecg sh -c '
+                      src=/opt/practice/samples/interval-video
+                      dst=/opt/nodecg/assets/rtainjapan-layouts/interval-video
+                      [ -d "$src" ] || exit 0
+                      mkdir -p "$dst"
+                      for f in "$src"/*; do
+                        name=$(basename "$f")
+                        if [ ! -e "$dst/$name" ]; then cp "$f" "$dst/" && echo "practice-samples: $name"; fi
+                      done
+                    '; then
+                      exit 0
+                    fi
+                    sleep 2
+                  done
+                  echo "practice-samples: サンプルを置けなかった" >&2
+                  exit 1
+
               # ---- BGM の曲名を入れる。引数がなければ /opt/practice/initial-music.txt の曲 ----
               #      (例: sudo practice-music 'アーティスト\n曲名')
               - path: /usr/local/bin/practice-music
@@ -328,6 +354,7 @@ Resources:
                   docker volume rm practice_db
                   if [ "$#" -ge 1 ] && [ "$1" = all ]; then docker volume rm practice_assets; fi
                   docker compose up -d
+                  /usr/local/bin/practice-samples || true
                   /usr/local/bin/practice-music || true
                   echo "practice-reset: done"
 
@@ -345,6 +372,7 @@ Resources:
                     /usr/local/bin/practice-update && break
                     sleep 10
                   done
+                  /usr/local/bin/practice-samples || true
                   /usr/local/bin/practice-music || true
           - CfgTrackerDomain: !If [UseFakeTracker, "fake-tracker:8080", !Ref TrackerDomain]
             CfgTrackerSecure: !If [UseFakeTracker, "false", !Ref TrackerSecure]
