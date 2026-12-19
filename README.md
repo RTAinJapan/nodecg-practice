@@ -31,6 +31,8 @@ EC2 (デフォルト VPC、t3a.small、Ubuntu 24.04)
 | `docker/Dockerfile` | 練習用イメージ。NodeCG 本体はレイアウトのリポジトリの `docker/nodecg/Dockerfile` で作る |
 | `practice/compose.yml` | インスタンスで動かす compose。イメージに入れて配り、インスタンスが取り出して使う |
 | `practice/fake-wing.txt` | 疑似 WING の起動時シナリオ (チャンネル名、マイクの発話、フェーダー) |
+| `practice/samples/interval-video/` | 練習用の幕間動画のサンプル。起動時とリセット時に素材に置く |
+| `tools/make-interval-videos.sh` | 幕間動画のサンプルを作り直すスクリプト (ffmpeg) |
 | `cloudformation/practice.yml` | EC2、SG、IAM ロール。UserData に cfg と運用スクリプトが入っている |
 
 ## 最初の準備 (1 回だけ)
@@ -215,6 +217,21 @@ sudo practice-update latest   # 固定をやめる
 sudo practice-reset       # 練習で変えた状態 (replicant) を消す
 sudo practice-reset all   # アップロードした素材 (スポンサーロゴ、幕間動画など) も消す
 ```
+
+## 幕間動画のサンプル
+
+起動したときとリセットしたときに、練習用の幕間動画を 2 本、素材 (Assets の「幕間動画」) に置く。「シーン切替」パネルの動画の選択肢に出る。
+
+| ファイル | 長さ | 形式 |
+|---|---|---|
+| `sample-a-15s.mp4` | 15 秒 | MP4 (H.264 / AAC) |
+| `sample-b-30s.webm` | 30 秒 | WebM (VP9 / Opus) |
+
+画面に残り秒数と進み具合のバーが出て、毎秒短いビープが鳴る (最後の 3 秒は高い音)。再生できているか、音が出ているか、いつ終わるかが分かる。
+
+- 同じ名前のファイルが既にあれば置かない。消しても、次の起動かリセットで戻る
+- 再生と、再生後にセットアップへ戻る動きには、`interval-video.html` を誰か 1 人が開いておく必要がある (「練習のしかた」を参照)
+- 作り直すときは `tools/make-interval-videos.sh <太字の日本語フォント>` を実行する。今のものは Noto Sans JP Bold (OFL) で作った
 
 ## BGM の曲名
 
