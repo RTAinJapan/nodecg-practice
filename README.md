@@ -48,9 +48,16 @@ A レコードは最初の起動で自動で作られる。手で作っておく
 
 ### 3. AWS (トークンを Parameter Store に入れる)
 
+以下の AWS CLI のコマンドは、プロファイルとリージョンが決まっている前提で書いている。SSO などで名前付きのプロファイルにログインしている場合は、先に環境変数で指定しておく (指定しないと既定のプロファイルが使われ、`Your session has expired` などで失敗する)。Windows の場合は「[Windows (PowerShell) の場合](#windows-powershell-の場合)」を参照。
+
 ```sh
+export AWS_PROFILE=<プロファイル名>
+export AWS_REGION=ap-northeast-1   # スタックを作るリージョン。パラメーターも同じリージョンに入れる
+
+read -rs CF_TOKEN   # トークンを貼り付けて Enter (画面にも履歴にも残らない)
 aws ssm put-parameter --name /nodecg-practice/cloudflare-api-token \
-  --type SecureString --value '<Cloudflare API トークン>'
+  --type SecureString --value "$CF_TOKEN"
+unset CF_TOKEN
 ```
 
 スタックを消しても残るので、作り直すたびに入れる必要はない。
@@ -81,6 +88,57 @@ aws cloudformation delete-stack --stack-name nodecg-practice
 tracker の設定は次の「tracker」を参照。
 
 スタックのパラメーター (tracker の設定など) は、最初の起動で `/etc/practice.env` と `/opt/practice/cfg/` に書き込まれる。あとから変えたいときは、スタックを作り直すか、インスタンス上のファイルを直接直して `sudo practice-update` を実行する。
+
+## Windows (PowerShell) の場合
+
+Windows の AWS CLI は、テンプレートを Windows の既定の文字コード (cp932) で読もうとする。テンプレートは日本語を含む UTF-8 なので、そのままだと次のエラーになる。
+
+```text
+aws: [ERROR]: 'cp932' codec can't decode byte 0x83 in position 112: illegal multibyte sequence
+```
+
+AWS CLI のコマンドを打つ前に、PowerShell で次を設定する。`$env:` で設定した値は、そのウィンドウを閉じるまで有効。毎回設定するのが面倒なら、Windows の「環境変数を編集」でユーザー環境変数に同じ値を足す。
+
+```powershell
+$env:AWS_PROFILE = "<プロファイル名>"
+$env:AWS_REGION  = "ap-northeast-1"
+$env:AWS_CLI_FILE_ENCODING = "UTF-8"   # AWS CLI v2 が読み込むファイルの文字コード
+$env:PYTHONUTF8 = "1"                  # 念のため (CLI の中の Python も UTF-8 にする)
+```
+
+トークンを Parameter Store に入れる (入力したトークンは画面にも履歴にも残らない):
+
+```powershell
+$sec = Read-Host -AsSecureString "Cloudflare API トークン"
+$token = [System.Net.NetworkCredential]::new("", $sec).Password
+aws ssm put-parameter --name /nodecg-practice/cloudflare-api-token --type SecureString --value $token
+Remove-Variable token, sec
+```
+
+作る / 止める / 消す。行の継続は行末のバッククォート (`` ` ``) で、後ろに空白があると継続されない:
+
+```powershell
+aws cloudformation deploy --stack-name nodecg-practice `
+  --template-file cloudformation/practice.yml --capabilities CAPABILITY_IAM `
+  --parameter-overrides `
+    HostName=<練習環境のホスト名> `
+    CloudflareZoneId=<Zone ID>
+
+aws cloudformation describe-stacks --stack-name nodecg-practice --query "Stacks[0].Outputs"
+
+aws ec2 stop-instances  --instance-ids <InstanceId>
+aws ec2 start-instances --instance-ids <InstanceId>
+
+aws cloudformation delete-stack --stack-name nodecg-practice
+```
+
+開けないときに DNS が向いているかを確かめる (結果が EC2 のパブリック IP と同じか):
+
+```powershell
+Resolve-DnsName <練習環境のホスト名> -Type A
+```
+
+インスタンスの中に入るときは、EC2 コンソールでインスタンスを選び「接続」→「Session Manager」を使うのが手軽 (手元から `aws ssm start-session` で入るには session-manager-plugin が要る)。中は Linux なので、この README の `sudo ...` のコマンドはそのまま打てる。
 
 ## tracker
 
