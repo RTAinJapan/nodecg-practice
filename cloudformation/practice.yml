@@ -49,6 +49,12 @@ Parameters:
     Type: String
     Default: ""
     Description: real のときの寄付通知の WebSocket のパス。空なら繋がない
+  InitialMusic:
+    Type: String
+    Default: すごいアーティスト\nかっこいい曲
+    Description: >-
+      起動時とリセット時に入れる BGM の曲名。「アーティスト\n曲名」の形で、\n は改行ではなく
+      バックスラッシュと n の 2 文字。空なら入れない
   InstanceType:
     Type: String
     Default: t3a.small
@@ -210,6 +216,11 @@ Resources:
                     }
                   }
 
+              # ---- 起動時に入れる BGM の曲名 (最初の起動で 1 回だけ書く。あとで直してもよい) ----
+              - path: /opt/practice/initial-music.txt
+                content: |
+                  ${InitialMusic}
+
               # ---- Cloudflare の A レコードを自分のパブリック IP に向ける ----
               - path: /usr/local/bin/practice-dns
                 permissions: "0755"
@@ -279,6 +290,33 @@ Resources:
                   docker image prune -f > /dev/null
                   echo "practice-update: $IMAGE ($(docker run --rm --entrypoint cat "$IMAGE" /opt/practice/VERSION))"
 
+              # ---- BGM の曲名を入れる。引数がなければ /opt/practice/initial-music.txt の曲 ----
+              #      (例: sudo practice-music 'アーティスト\n曲名')
+              - path: /usr/local/bin/practice-music
+                permissions: "0755"
+                content: |
+                  #!/bin/bash
+                  set -euo pipefail
+                  cd /opt/practice
+                  MUSIC=$(cat initial-music.txt 2> /dev/null || true)
+                  if [ $# -ge 1 ]; then MUSIC=$1; fi
+                  if [ -z "$MUSIC" ]; then exit 0; fi
+                  BODY=$(jq -nc --arg m "$MUSIC" '{id: "practice", data: $m}')
+                  # NodeCG が起動しきるまで待ちながら、コンテナの中から PUT /playing-music を送る
+                  for _ in $(seq 1 30); do
+                    if docker compose exec -T -e BODY="$BODY" nodecg node -e '
+                      fetch("http://127.0.0.1:9090/playing-music", {
+                        method: "PUT", headers: {"content-type": "application/json"}, body: process.env.BODY,
+                      }).then((r) => process.exit(r.status === 204 ? 0 : 1), () => process.exit(1));
+                    ' 2> /dev/null; then
+                      echo "practice-music: $MUSIC"
+                      exit 0
+                    fi
+                    sleep 2
+                  done
+                  echo "practice-music: NodeCG に曲名を入れられなかった" >&2
+                  exit 1
+
               # ---- 練習で変えた状態を消す。all を付けるとアップロードした素材も消す ----
               - path: /usr/local/bin/practice-reset
                 permissions: "0755"
@@ -290,6 +328,7 @@ Resources:
                   docker volume rm practice_db
                   if [ "$#" -ge 1 ] && [ "$1" = all ]; then docker volume rm practice_assets; fi
                   docker compose up -d
+                  /usr/local/bin/practice-music || true
                   echo "practice-reset: done"
 
               # ---- 起動のたび: 自動停止の予約、DNS の更新、イメージの更新 ----
@@ -306,6 +345,7 @@ Resources:
                     /usr/local/bin/practice-update && break
                     sleep 10
                   done
+                  /usr/local/bin/practice-music || true
           - CfgTrackerDomain: !If [UseFakeTracker, "fake-tracker:8080", !Ref TrackerDomain]
             CfgTrackerSecure: !If [UseFakeTracker, "false", !Ref TrackerSecure]
             CfgTrackerWebSocket: !If [UseFakeTracker, /ws, !Ref TrackerWebSocket]
