@@ -64,7 +64,9 @@ Parameters:
   AllowedCidr:
     Type: String
     Default: 0.0.0.0/0
-    Description: NodeCG (9090/tcp) に繋いでよい送信元
+    Description: >-
+      HTTPS (443/tcp) に繋いでよい送信元。80/tcp は Let's Encrypt の証明書の取得に使うので、
+      これとは別にどこからでも受ける
   SubnetId:
     Type: String
     Default: ""
@@ -92,12 +94,17 @@ Resources:
   SecurityGroup:
     Type: AWS::EC2::SecurityGroup
     Properties:
-      GroupDescription: nodecg practice (NodeCG 9090 only)
+      GroupDescription: nodecg practice (HTTPS via Caddy)
       SecurityGroupIngress:
         - IpProtocol: tcp
-          FromPort: 9090
-          ToPort: 9090
+          FromPort: 443
+          ToPort: 443
           CidrIp: !Ref AllowedCidr
+        # Let's Encrypt の HTTP-01 チャレンジと、HTTP から HTTPS へのリダイレクト
+        - IpProtocol: tcp
+          FromPort: 80
+          ToPort: 80
+          CidrIp: 0.0.0.0/0
 
   Role:
     Type: AWS::IAM::Role
@@ -181,7 +188,7 @@ Resources:
                   {
                     "host": "0.0.0.0",
                     "port": 9090,
-                    "baseURL": "${HostName}:9090"
+                    "baseURL": "${HostName}"
                   }
               - path: /opt/practice/cfg/rtainjapan-layouts.json
                 content: |
@@ -208,22 +215,41 @@ Resources:
                 permissions: "0755"
                 content: |
                   #!/bin/bash
+                  # 同じ名前に A 以外のレコード (CNAME など) があるときは、書き換えずに止まる (人が作ったものかもしれないので)
                   set -euo pipefail
                   . /etc/practice.env
+                  fail() { echo "practice-dns: $*" >&2; exit 1; }
                   IMDS=http://169.254.169.254/latest
-                  T=$(curl -sf -X PUT "$IMDS/api/token" -H "X-aws-ec2-metadata-token-ttl-seconds: 300")
-                  IP=$(curl -sf -H "X-aws-ec2-metadata-token: $T" "$IMDS/meta-data/public-ipv4")
+                  T=$(curl -sf -X PUT "$IMDS/api/token" -H "X-aws-ec2-metadata-token-ttl-seconds: 300") || fail "IMDS に繋がらない"
+                  IP=$(curl -sf -H "X-aws-ec2-metadata-token: $T" "$IMDS/meta-data/public-ipv4") || fail "パブリック IPv4 がない"
                   CF=$(/snap/bin/aws ssm get-parameter --region "$AWS_REGION" --name "$CF_TOKEN_PARAM" \
-                    --with-decryption --query Parameter.Value --output text)
+                    --with-decryption --query Parameter.Value --output text) || fail "SSM の $CF_TOKEN_PARAM を読めない"
                   API="https://api.cloudflare.com/client/v4/zones/$CF_ZONE_ID/dns_records"
                   AUTH="Authorization: Bearer $CF"
-                  ID=$(curl -sf -H "$AUTH" "$API?type=A&name=$HOST_NAME" | jq -r '.result[0].id // empty')
+                  # Cloudflare API を呼ぶ。失敗したら Cloudflare が返したエラーを出して止まる
+                  cf() {
+                    method=$1
+                    url=$2
+                    shift 2
+                    res=$(curl -s -X "$method" -H "$AUTH" -H "Content-Type: application/json" "$url" "$@") \
+                      || fail "Cloudflare API に繋がらない ($method)"
+                    if [ "$(echo "$res" | jq -r '.success' 2> /dev/null)" != true ]; then
+                      fail "Cloudflare API のエラー ($method): $(echo "$res" | jq -c '.errors' 2> /dev/null || echo "$res")"
+                    fi
+                    echo "$res"
+                  }
+                  RECORDS=$(cf GET "$API?name=$HOST_NAME")
+                  OTHER=$(echo "$RECORDS" | jq -r '[.result[] | select(.type != "A") | .type] | unique | join(", ")')
+                  if [ -n "$OTHER" ]; then
+                    fail "$HOST_NAME に $OTHER レコードがある。Cloudflare で消してから sudo practice-dns を実行する"
+                  fi
+                  ID=$(echo "$RECORDS" | jq -r '[.result[] | select(.type == "A")][0].id // empty')
                   BODY=$(jq -nc --arg n "$HOST_NAME" --arg ip "$IP" \
                     '{type: "A", name: $n, content: $ip, ttl: 60, proxied: false, comment: "nodecg-practice (auto)"}')
                   if [ -n "$ID" ]; then
-                    curl -sf -X PUT -H "$AUTH" -H "Content-Type: application/json" "$API/$ID" --data "$BODY" > /dev/null
+                    cf PUT "$API/$ID" --data "$BODY" > /dev/null
                   else
-                    curl -sf -X POST -H "$AUTH" -H "Content-Type: application/json" "$API" --data "$BODY" > /dev/null
+                    cf POST "$API" --data "$BODY" > /dev/null
                   fi
                   echo "practice-dns: $HOST_NAME -> $IP"
 
@@ -241,6 +267,7 @@ Resources:
                   IMAGE="$IMAGE_REPOSITORY:$TAG"
                   {
                     echo "PRACTICE_IMAGE=$IMAGE"
+                    echo "HOST_NAME=$HOST_NAME"
                     echo "FAKE_TRACKER_FROM=$FAKE_TRACKER_FROM"
                     echo "FAKE_TRACKER_EVENT=$FAKE_TRACKER_EVENT"
                   } > .env
@@ -274,7 +301,7 @@ Resources:
                   if [ "$AUTO_STOP_MINUTES" -gt 0 ]; then
                     shutdown -h "+$AUTO_STOP_MINUTES" "nodecg-practice: auto stop"
                   fi
-                  /usr/local/bin/practice-dns || echo "practice-dns failed"
+                  /usr/local/bin/practice-dns || echo "practice-dns: 失敗 (理由は直前の行)"
                   for _ in 1 2 3; do
                     /usr/local/bin/practice-update && break
                     sleep 10
@@ -289,7 +316,7 @@ Resources:
 
 Outputs:
   Url:
-    Value: !Sub http://${HostName}:9090
+    Value: !Sub https://${HostName}
   InstanceId:
     Value: !Ref Instance
   Start:

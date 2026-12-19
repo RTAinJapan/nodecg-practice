@@ -18,8 +18,10 @@ EC2 (デフォルト VPC、t3a.small、Ubuntu 24.04)
     1. Cloudflare の A レコード (DNS のみ、TTL 60) を自分のパブリック IP に向ける
     2. イメージを pull して docker compose で起動する
     3. 6 時間後の自動停止を予約する
-  コンテナ: nodecg (:9090 を公開) / fake-obs / fake-wing / fake-tracker
+  コンテナ: caddy (:80 / :443 を公開) / nodecg / fake-obs / fake-wing / fake-tracker
 ```
+
+ダッシュボードは `https://<HostName>` で開く。caddy が Let's Encrypt の証明書を自動で取得・更新し、nodecg (9090 番、外には出さない) に渡す。HTTP で公開しないのは、`.app` のように TLD ごと HSTS プリロードされたドメインでは、ブラウザが必ず HTTPS で開こうとするため。証明書は volume `practice_caddy_data` に保存するので、停止と起動、`practice-reset` では取り直さない。
 
 ## ファイル
 
@@ -44,13 +46,20 @@ EC2 (デフォルト VPC、t3a.small、Ubuntu 24.04)
 1. My Profile → API Tokens → Create Token → テンプレート「Edit zone DNS」で、対象ゾーンだけに絞ったトークンを作る
 2. 対象ゾーンの **Zone ID** を控える (ゾーンの Overview の右下)
 
-A レコードは最初の起動で自動で作られる。手で作っておく必要はない。
+A レコードは最初の起動で自動で作られる。手で作っておく必要はない。**同じ名前の CNAME などが既にあると、書き換えずに止まる** (ログに `practice-dns: <ホスト名> に CNAME レコードがある…` と出る)。その場合は Cloudflare で消してから、インスタンスで `sudo practice-dns` を実行する。
 
 ### 3. AWS (トークンを Parameter Store に入れる)
 
+以下の AWS CLI のコマンドは、プロファイルとリージョンが決まっている前提で書いている。SSO などで名前付きのプロファイルにログインしている場合は、先に環境変数で指定しておく (指定しないと既定のプロファイルが使われ、`Your session has expired` などで失敗する)。Windows の場合は「[Windows (PowerShell) の場合](#windows-powershell-の場合)」を参照。
+
 ```sh
+export AWS_PROFILE=<プロファイル名>
+export AWS_REGION=ap-northeast-1   # スタックを作るリージョン。パラメーターも同じリージョンに入れる
+
+read -rs CF_TOKEN   # トークンを貼り付けて Enter (画面にも履歴にも残らない)
 aws ssm put-parameter --name /nodecg-practice/cloudflare-api-token \
-  --type SecureString --value '<Cloudflare API トークン>'
+  --type SecureString --value "$CF_TOKEN"
+unset CF_TOKEN
 ```
 
 スタックを消しても残るので、作り直すたびに入れる必要はない。
@@ -82,6 +91,70 @@ tracker の設定は次の「tracker」を参照。
 
 スタックのパラメーター (tracker の設定など) は、最初の起動で `/etc/practice.env` と `/opt/practice/cfg/` に書き込まれる。あとから変えたいときは、スタックを作り直すか、インスタンス上のファイルを直接直して `sudo practice-update` を実行する。
 
+## 開けないとき
+
+1. DNS が EC2 のパブリック IP を向いているか: `dig +short <HostName>` (Windows は `Resolve-DnsName <HostName> -Type A`)。向いていなければ、インスタンスで `sudo practice-dns` を実行してメッセージを見る。Cloudflare が返したエラー (トークンが無効、ゾーン ID が違う、など) がそのまま出る
+2. インスタンスの中の様子 (EC2 コンソールの「接続」→「Session Manager」で入る):
+
+   ```sh
+   sudo tail -50 /var/log/cloud-init-output.log            # 起動時の DNS 更新とイメージの pull
+   sudo docker ps --format '{{.Names}} {{.Status}}'        # 5 つのコンテナが動いているか
+   cd /opt/practice && sudo docker compose logs caddy | tail -30   # 証明書の取得
+   ```
+
+   証明書が取れないときは、80/tcp がどこからでも届くか (SG)、DNS が向いているかを確かめる。Let's Encrypt は 80/tcp か 443/tcp でこのインスタンスに繋いで確かめるため
+
+## Windows (PowerShell) の場合
+
+Windows の AWS CLI は、テンプレートを Windows の既定の文字コード (cp932) で読もうとする。テンプレートは日本語を含む UTF-8 なので、そのままだと次のエラーになる。
+
+```text
+aws: [ERROR]: 'cp932' codec can't decode byte 0x83 in position 112: illegal multibyte sequence
+```
+
+AWS CLI のコマンドを打つ前に、PowerShell で次を設定する。`$env:` で設定した値は、そのウィンドウを閉じるまで有効。毎回設定するのが面倒なら、Windows の「環境変数を編集」でユーザー環境変数に同じ値を足す。
+
+```powershell
+$env:AWS_PROFILE = "<プロファイル名>"
+$env:AWS_REGION  = "ap-northeast-1"
+$env:AWS_CLI_FILE_ENCODING = "UTF-8"   # AWS CLI v2 が読み込むファイルの文字コード
+$env:PYTHONUTF8 = "1"                  # 念のため (CLI の中の Python も UTF-8 にする)
+```
+
+トークンを Parameter Store に入れる (入力したトークンは画面にも履歴にも残らない):
+
+```powershell
+$sec = Read-Host -AsSecureString "Cloudflare API トークン"
+$token = [System.Net.NetworkCredential]::new("", $sec).Password
+aws ssm put-parameter --name /nodecg-practice/cloudflare-api-token --type SecureString --value $token
+Remove-Variable token, sec
+```
+
+作る / 止める / 消す。行の継続は行末のバッククォート (`` ` ``) で、後ろに空白があると継続されない:
+
+```powershell
+aws cloudformation deploy --stack-name nodecg-practice `
+  --template-file cloudformation/practice.yml --capabilities CAPABILITY_IAM `
+  --parameter-overrides `
+    HostName=<練習環境のホスト名> `
+    CloudflareZoneId=<Zone ID>
+
+aws cloudformation describe-stacks --stack-name nodecg-practice --query "Stacks[0].Outputs"
+
+aws ec2 stop-instances  --instance-ids <InstanceId>
+aws ec2 start-instances --instance-ids <InstanceId>
+
+aws cloudformation delete-stack --stack-name nodecg-practice
+```
+
+DNS が向いているかを確かめる (結果が EC2 のパブリック IP と同じか):
+
+```powershell
+Resolve-DnsName <練習環境のホスト名> -Type A
+```
+
+インスタンスの中に入るときは、EC2 コンソールでインスタンスを選び「接続」→「Session Manager」を使うのが手軽 (手元から `aws ssm start-session` で入るには session-manager-plugin が要る)。中は Linux なので、この README の `sudo ...` のコマンドはそのまま打てる。
+
 ## tracker
 
 スタックのパラメーター `TrackerMode` で選ぶ。
@@ -96,7 +169,7 @@ tracker の設定は次の「tracker」を参照。
 
 ## 練習のしかた
 
-- ダッシュボード: `http://<HostName>:9090`
+- ダッシュボード: `https://<HostName>`
 - **WING の接続先**: 最初に「WING 連携」パネルで接続先を `fake-wing` にする (ポートは既定のまま)。リセットするとまた空に戻る
 - **幕間動画**: 再生と再生後の自動切替には、誰か 1 人がブラウザで `interval-video.html` (Graphics タブ) を開いておく必要がある。OBS のブラウザソースの代わり。1 か所でしか開けない
 - **疑似サーバーを手で操作する**: インスタンスに入って attach する。抜けるときは **Ctrl-P Ctrl-Q** (Ctrl-C や Ctrl-D だと疑似サーバーが止まる。自動で起動し直すが、状態は初めに戻る)
